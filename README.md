@@ -161,10 +161,15 @@ python scripts/predict.py --weights runs/classify/chilli_yolov8/weights/best.pt 
 streamlit run app.py
 ```
 
-The app checks `models/best.pt` first, then automatically finds the newest
-YOLOv8 classification checkpoint under `runs/classify/` (including nested run
-folders from earlier training attempts).
-YOLOv5 checkpoints are searched under the standard `runs/train-cls/` locations.
+The app loads YOLOv5 classification checkpoints with the bundled
+`external/yolov5` inference code and YOLOv8 checkpoints with Ultralytics.
+It checks the configured `models/<model>/best.pt` paths, then searches the
+respective training run folders. YOLOv7 uses its separate
+detection runner and the full-image proxy dataset described above; the app
+searches for its checkpoint under
+`external/yolov7/runs/train/chilli_yolov7_proxy/weights/best.pt`. YOLOv7 is not
+available in the app until that training step has produced a checkpoint.
+
 Alternatively, set `CHILLI_MODEL` to a specific YOLOv8 checkpoint:
 
 ```powershell
