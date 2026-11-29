@@ -1,4 +1,5 @@
 .venv/
+.venv-yolov7/
 __pycache__/
 *.pyc
 dataset/
@@ -7,5 +8,6 @@ dataset_yolov7/
 external/
 runs/
 models/*.pt
+models/**/*.pt
 results/*.png
 results/*.jpg

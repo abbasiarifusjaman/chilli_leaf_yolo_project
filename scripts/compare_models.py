@@ -11,4 +11,4 @@ if not rows:
 rows.sort(key=lambda x:x[1],reverse=True)
 print('\nCLASSIFICATION COMPARISON (Top-1 accuracy)')
 for name,acc,note in rows: print(f'{name:18s} {acc:.4f} ({acc*100:.2f}%) {note}')
-print('\nYOLOv7 proxy detection is intentionally excluded: detection mAP is not comparable with classification Top-1 accuracy.')
+print('\nYOLOv7 detection metrics are not comparable with classification Top-1 accuracy.')

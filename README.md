@@ -1,11 +1,11 @@
-# Chilli Leaf Disease Detection (10 Classes)
+# Chilli Leaf Disease Detection (6 Classes)
 
-A CPU-first research project for folder-based image classification with YOLOv5-cls and YOLOv8-cls, plus an optional YOLOv7 full-image detection experiment.
+A research project for folder-based image classification with YOLOv5-cls and YOLOv8-cls, plus official YOLOv7 object detection when a genuine bounding-box dataset is available.
 
 ## Important methodology note
-Your source dataset is arranged as `class_name/image.jpg`. This is an **image-classification** dataset, not a bounding-box detection dataset. YOLOv5 has a classification trainer and YOLOv8 supports classification directly. The official YOLOv7 repository is primarily an object-detection implementation. To include a YOLOv7 experiment without inventing manual boxes, this project creates one near-full-image box per image and trains YOLOv7 to detect the image's class. This is a **full-image proxy detection experiment**, not a true leaf/lesion detector. Its mAP is not directly comparable with the classification Top-1 accuracy of YOLOv5/YOLOv8.
+The supplied `dataset_raw/` and `dataset/` folders contain class labels only. They are valid for YOLOv5/YOLOv8 **image classification**, but they do not contain bounding boxes and cannot train an official YOLOv7 detector. Earlier versions of this project generated identical near-full-frame boxes from the class folders. Those files are left untouched for data preservation, but the app and current training scripts do not use them.
 
-If you need actual leaf/lesion localization, annotate bounding boxes using CVAT or Label Studio and train YOLOv7 as a normal detector.
+For YOLOv7, annotate real leaf/disease regions with CVAT or Label Studio and export standard YOLO detection labels. Do not compare detection mAP with image-classification accuracy.
 
 ## 1. Classes (folder names must match)
 
@@ -45,12 +45,12 @@ dataset/
 
 Do not put the infographic itself into the training folders. You need many real, correctly labelled leaf photographs per class. Avoid duplicates and near-duplicates across splits.
 
-## 3. Windows CPU setup (PowerShell)
+## 3. Windows setup (PowerShell)
 
-Python 3.10 or 3.11 is recommended for compatibility with older YOLO repositories.
+Use the project's `.venv` for Streamlit, YOLOv5, and YOLOv8. Python 3.10-3.12 is supported; the main application was validated with Python 3.12. The legacy official YOLOv7 repository requires a separate Python 3.10 environment because it uses NumPy APIs removed in NumPy 1.24.
 
 ```powershell
-py -3.10 -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 ```
@@ -74,14 +74,37 @@ git clone https://github.com/ultralytics/yolov5.git external/yolov5
 pip install -r external/yolov5/requirements.txt
 ```
 
-For YOLOv7 proxy detection (optional):
+If the official YOLOv7 repository is not already present:
 
 ```powershell
 git clone https://github.com/WongKinYiu/yolov7.git external/yolov7
-pip install -r external/yolov7/requirements.txt
 ```
 
-Some older YOLOv7 dependencies may not install cleanly on newer Python/PyTorch versions. Use a separate Python 3.10 environment if required. Do not blindly downgrade a working environment; record package versions for reproducibility.
+For official YOLOv7 training and inference, install Python 3.10 if needed:
+
+```powershell
+winget install --id Python.Python.3.10 --exact
+```
+
+Open a new PowerShell window and verify that the Python launcher sees it:
+
+```powershell
+py -0p
+```
+
+Create a separate environment. Install the official requirements first, then restore the tested legacy PyTorch and NumPy versions because the upstream requirements allow newer versions:
+
+```powershell
+py -3.10 -m venv .venv-yolov7
+.\.venv-yolov7\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r external/yolov7/requirements.txt
+pip install --force-reinstall torch==1.13.1+cpu torchvision==0.14.1+cpu --index-url https://download.pytorch.org/whl/cpu
+pip install numpy==1.23.5
+python -m pip check
+```
+
+Keep the main `.venv` active for Streamlit. The app launches official YOLOv7 inference with the legacy environment specified by `CHILLI_YOLOV7_PYTHON`.
 
 ## 4. Prepare folder dataset
 
@@ -110,16 +133,44 @@ python scripts/train_yolov5.py --repo external/yolov5 --data dataset --epochs 30
 
 This invokes the official `classify/train.py` entry point. Checkpoint output is under the YOLOv5 classification runs directory.
 
-## 7. Optional YOLOv7 experiment from class folders
+## 7. Train YOLOv7 on real bounding boxes
 
-This converts every image to one detection target covering almost the entire image, with the class ID equal to its folder. Then it invokes official YOLOv7 detection training.
+YOLOv7 requires a detection dataset with real object boxes. The expected layout is:
 
 ```powershell
-python scripts/prepare_yolov7_proxy.py --source dataset --output dataset_yolov7
-python scripts/train_yolov7_proxy.py --repo external/yolov7 --data dataset_yolov7/data.yaml --epochs 30 --img 416 --batch 4
+annotated_dataset\
+  data.yaml
+  images\train\...
+  images\val\...
+  labels\train\...
+  labels\val\...
 ```
 
-This proxy is useful only as an experimental class-from-whole-image detection baseline. It does not teach YOLOv7 where lesions are. Do not report its detection mAP as directly equivalent to classification accuracy.
+Each image must have a matching YOLO-format `.txt` label file with rows in `class_id x_center y_center width height` format and normalized coordinates. Empty label files are valid for images with no target objects. `data.yaml` must define `train`, `val`, `nc`, and `names`.
+
+Example `data.yaml`:
+
+```yaml
+path: C:\path\to\annotated_dataset
+train: images/train
+val: images/val
+nc: 6
+names:
+  - Healthy_Leaf
+  - Bacterial_Leaf_Spot
+  - Cercospora_Leaf_Spot
+  - Powdery_Mildew
+  - Chilli_Leaf_Curl_Virus
+  - Nutrient_Deficiency
+```
+
+Train from scratch using the compatible Python 3.10 environment:
+
+```powershell
+.\.venv-yolov7\Scripts\python.exe scripts\train_yolov7.py --repo external\yolov7 --data C:\path\to\annotated_dataset\data.yaml --epochs 30 --img 416 --batch 1 --device cpu
+```
+
+The trainer rejects the old generated full-image proxy labels. It writes `best.pt`, `last.pt`, and a copy of the training `data.yaml` beneath `external/yolov7/runs/train/<run-name>/`.
 
 ## 8. Validation and comparison
 
@@ -147,7 +198,7 @@ Then:
 python scripts/compare_models.py
 ```
 
-The comparison script deliberately compares Top-1 accuracy only between classification models. YOLOv7 proxy detection metrics are listed separately.
+The comparison script compares Top-1 accuracy only between classification models. YOLOv7 detection metrics are not comparable with classification accuracy.
 
 ## 9. Predict one image (YOLOv8)
 
@@ -158,24 +209,30 @@ python scripts/predict.py --weights runs/classify/chilli_yolov8/weights/best.pt 
 ## 10. Streamlit application
 
 ```powershell
-streamlit run app.py
+.\.venv\Scripts\streamlit.exe run app.py
 ```
 
 The app loads YOLOv5 classification checkpoints with the bundled
 `external/yolov5` inference code and YOLOv8 checkpoints with Ultralytics.
-It checks the configured `models/<model>/best.pt` paths, then searches the
-respective training run folders. YOLOv7 uses its separate
-detection runner and the full-image proxy dataset described above; the app
-searches for its checkpoint under
-`external/yolov7/runs/train/chilli_yolov7_proxy/weights/best.pt`. YOLOv7 is not
-available in the app until that training step has produced a checkpoint.
+It prefers `best.pt` over `last.pt` in `models/<model>/` and the respective
+training run folders. Set `CHILLI_YOLOV5_MODEL`, `CHILLI_YOLOV8_MODEL`, or the
+legacy `CHILLI_MODEL` variable to override a checkpoint path.
 
-Alternatively, set `CHILLI_MODEL` to a specific YOLOv8 checkpoint:
+YOLOv7 runs the official `external/yolov7/detect.py` pipeline. It displays the
+annotated image, each detected class, confidence, and normalized box. Its
+checkpoint must have a companion `data.yaml` next to the training run directory
+(saved there by `train_yolov7.py`), or be configured with
+`CHILLI_YOLOV7_DATA`. The Streamlit environment should be the main `.venv`;
+point inference to the Python 3.10 environment before starting the app:
 
 ```powershell
-$env:CHILLI_MODEL="runs/classify/chilli_yolov8/weights/best.pt"
+$env:CHILLI_YOLOV7_PYTHON=(Resolve-Path .venv-yolov7\Scripts\python.exe).Path
 streamlit run app.py
 ```
+
+YOLOv7 remains unavailable until a genuine detection checkpoint is trained or
+placed in `models/yolov7/best.pt` (or `last.pt`). The app does not infer a
+disease from the existing proxy labels.
 
 ## 11. CPU performance guidance
 
@@ -187,4 +244,4 @@ streamlit run app.py
 
 ## 12. Research reporting
 
-Report YOLOv5-cls and YOLOv8-cls using Top-1 accuracy, macro precision, macro recall, macro F1, confusion matrix, model size, and CPU inference time. Report YOLOv7 proxy separately as detection (mAP50/mAP50-95) and explain the full-image-box limitation. Never invent performance values; use measured results from your run.
+Report YOLOv5-cls and YOLOv8-cls using Top-1 accuracy, macro precision, macro recall, macro F1, confusion matrix, model size, and CPU inference time. Report YOLOv7 separately as detection (mAP50/mAP50-95) using genuine annotated boxes. Never invent performance values; use measured results from your run.
