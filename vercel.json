@@ -1,0 +1,7 @@
+{
+  "functions": {
+    "app.py": {
+      "includeFiles": "models/yolov8/**/*"
+    }
+  }
+}

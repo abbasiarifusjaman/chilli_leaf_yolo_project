@@ -64,7 +64,7 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 Then install project dependencies:
 
 ```powershell
-pip install -r requirements.txt
+pip install -r requirements-training.txt
 ```
 
 For YOLOv5, clone its official repository:
@@ -219,11 +219,13 @@ workflows:
 .\.venv\Scripts\streamlit.exe run streamlit_app.py
 ```
 
-Place a trained YOLOv8 checkpoint at `models/yolov8/best.pt`, or configure
-`CHILLI_YOLOV8_MODEL` in the Vercel project environment. The image inference
-endpoint accepts JPG, PNG, and WebP uploads up to 8 MB and runs on CPU. Note
-that PyTorch/Ultralytics dependencies and model weights are large; confirm the
-resulting Vercel function bundle and execution limits for your deployment plan.
+The Vercel runtime installs only the lightweight dependencies in `requirements.txt` and runs classification with ONNX Runtime; PyTorch and Ultralytics remain in `requirements-training.txt` for training and the local Streamlit app. Export a trained YOLOv8 classification checkpoint after training:
+
+```powershell
+python scripts/export_yolov8_onnx.py --weights runs/classify/chilli_yolov8/weights/best.pt --output models/yolov8/best.onnx --imgsz 224
+```
+
+Commit both `models/yolov8/best.onnx` and its generated `best.classes.json` sidecar so Vercel can package the model assets. The function bundle includes files under `models/yolov8/` and the endpoint accepts JPG, PNG, and WebP uploads up to 8 MB. Override the model path with `CHILLI_YOLOV8_MODEL` and the class metadata path with `CHILLI_YOLOV8_CLASSES`. Without the exported model and metadata, the health and UI routes still deploy, while `/api/predict` returns a clear 503 until those assets are added.
 
 The legacy Streamlit app loads YOLOv5 classification checkpoints with the bundled
 `external/yolov5` inference code and YOLOv8 checkpoints with Ultralytics.

@@ -1,21 +1,20 @@
+import base64
 import io
 import os
-from functools import lru_cache
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse
 from PIL import Image, UnidentifiedImageError
 
-from model_paths import resolve_checkpoint
+from onnx_inference import load_class_names, load_session, normalize_scores, preprocess_image
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 MODEL_CONFIG = {
     "YOLOv8": {
-        "directory": "models/yolov8",
-        "run_roots": ["runs/classify"],
-        "fallback_files": ["models/best.pt"],
+        "default": "models/yolov8/best.onnx",
         "environment": "CHILLI_YOLOV8_MODEL",
+        "classes_environment": "CHILLI_YOLOV8_CLASSES",
     }
 }
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -67,23 +66,20 @@ form.addEventListener('submit',async event=>{event.preventDefault();if(!input.fi
 </html>'''
 
 
-def get_checkpoint(model_name: str) -> Path | None:
+def get_model_files(model_name: str) -> tuple[Path, Path] | None:
     config = MODEL_CONFIG[model_name]
     configured = os.getenv(config["environment"]) or os.getenv("CHILLI_MODEL")
-    return resolve_checkpoint(
-        PROJECT_ROOT,
-        config["directory"],
-        config["run_roots"],
-        fallback_files=config["fallback_files"],
-        configured_path=configured,
-    )
+    model_path = Path(configured or config["default"]).expanduser()
+    if not model_path.is_absolute():
+        model_path = PROJECT_ROOT / model_path
+    if not model_path.is_file():
+        return None
 
-
-@lru_cache(maxsize=2)
-def load_model(checkpoint: str):
-    from ultralytics import YOLO
-
-    return YOLO(checkpoint)
+    classes_configured = os.getenv(config["classes_environment"])
+    classes_path = Path(classes_configured).expanduser() if classes_configured else model_path.with_suffix(".classes.json")
+    if not classes_path.is_absolute():
+        classes_path = PROJECT_ROOT / classes_path
+    return model_path, classes_path
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -100,11 +96,9 @@ def health() -> dict[str, str]:
 def models() -> dict[str, list[dict[str, str | bool]]]:
     available = []
     for name in MODEL_CONFIG:
-        try:
-            checkpoint = get_checkpoint(name)
-        except FileNotFoundError:
-            checkpoint = None
-        available.append({"name": name, "available": checkpoint is not None})
+        model_files = get_model_files(name)
+        ready = model_files is not None and model_files[1].is_file()
+        available.append({"name": name, "available": ready})
     return {"models": available}
 
 
@@ -123,30 +117,36 @@ def predict(model: str = Form("YOLOv8"), image: UploadFile = File(...)) -> dict:
     except (UnidentifiedImageError, OSError):
         raise HTTPException(status_code=400, detail="The uploaded file is not a valid image.") from None
 
-    try:
-        checkpoint = get_checkpoint(model)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from None
-    if checkpoint is None:
+    model_files = get_model_files(model)
+    if model_files is None:
         raise HTTPException(
             status_code=503,
-            detail="No trained YOLOv8 checkpoint is configured. Add models/yolov8/best.pt or set CHILLI_YOLOV8_MODEL.",
+            detail="No deployable ONNX model is configured. Export a trained YOLOv8 classification checkpoint to models/yolov8/best.onnx.",
+        )
+    model_path, classes_path = model_files
+    if not classes_path.is_file():
+        raise HTTPException(
+            status_code=503,
+            detail=f"Class metadata is missing. Add {classes_path.name} beside the ONNX model or set CHILLI_YOLOV8_CLASSES.",
         )
 
     try:
-        result = load_model(str(checkpoint)).predict(source, device="cpu", verbose=False)[0]
+        session = load_session(str(model_path))
+        input_meta = session.get_inputs()[0]
+        tensor = preprocess_image(source, input_meta.shape)
+        raw_scores = session.run(None, {input_meta.name: tensor})[0]
+        scores = normalize_scores(raw_scores)
+        class_names = load_class_names(classes_path)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Model inference failed: {exc}") from None
+        raise HTTPException(status_code=500, detail=f"ONNX model inference failed: {exc}") from None
 
-    if result.probs is None:
-        raise HTTPException(status_code=422, detail="The configured checkpoint is not a classification model.")
-    scores = result.probs.data.cpu().tolist()
+    if len(scores) != len(class_names):
+        raise HTTPException(status_code=422, detail="The ONNX model output does not match its class metadata.")
     indices = sorted(range(len(scores)), key=scores.__getitem__, reverse=True)[:5]
     predictions = [
-        {"class_name": result.names[index], "confidence": float(scores[index])}
+        {"class_name": class_names[index], "confidence": float(scores[index])}
         for index in indices
     ]
-    import base64
 
     return {
         "prediction": predictions[0]["class_name"],

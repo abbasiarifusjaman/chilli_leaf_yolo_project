@@ -11,3 +11,5 @@ models/*.pt
 models/**/*.pt
 results/*.png
 results/*.jpg
+.vercel
+.env*
