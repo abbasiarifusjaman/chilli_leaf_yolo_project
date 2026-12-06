@@ -206,13 +206,26 @@ The comparison script compares Top-1 accuracy only between classification models
 python scripts/predict.py --weights runs/classify/chilli_yolov8/weights/best.pt --image sample_leaf.jpg
 ```
 
-## 10. Streamlit application
+## 10. Web application and deployment
+
+The Vercel entry point is `app.py`, a FastAPI application that serves a responsive
+web interface and the `/api/predict` inference endpoint. Vercel detects its
+module-level `app` object. Run the web app locally with `uvicorn app:app --reload`.
+The serverless web interface currently supports YOLOv8 classification; the previous
+Streamlit interface remains available as `streamlit_app.py` for local YOLOv5/YOLOv7
+workflows:
 
 ```powershell
-.\.venv\Scripts\streamlit.exe run app.py
+.\.venv\Scripts\streamlit.exe run streamlit_app.py
 ```
 
-The app loads YOLOv5 classification checkpoints with the bundled
+Place a trained YOLOv8 checkpoint at `models/yolov8/best.pt`, or configure
+`CHILLI_YOLOV8_MODEL` in the Vercel project environment. The image inference
+endpoint accepts JPG, PNG, and WebP uploads up to 8 MB and runs on CPU. Note
+that PyTorch/Ultralytics dependencies and model weights are large; confirm the
+resulting Vercel function bundle and execution limits for your deployment plan.
+
+The legacy Streamlit app loads YOLOv5 classification checkpoints with the bundled
 `external/yolov5` inference code and YOLOv8 checkpoints with Ultralytics.
 It prefers `best.pt` over `last.pt` in `models/<model>/` and the respective
 training run folders. Set `CHILLI_YOLOV5_MODEL`, `CHILLI_YOLOV8_MODEL`, or the

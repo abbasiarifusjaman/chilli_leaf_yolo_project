@@ -1,528 +1,156 @@
-
+import io
 import os
-import subprocess
-import sys
-import tempfile
+from functools import lru_cache
 from pathlib import Path
 
-import numpy as np
-import streamlit as st
-import torch
-from PIL import Image
-from ultralytics import YOLO
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import HTMLResponse
+from PIL import Image, UnidentifiedImageError
 
 from model_paths import resolve_checkpoint
-from yolov7_data import validate_detection_dataset
-
-
-# ==========================================
-# PAGE CONFIGURATION
-# ==========================================
-
-st.set_page_config(
-    page_title="Chilli Leaf Disease Detection",
-    page_icon="🌶️",
-    layout="centered"
-)
-
-st.title("🌶️ Chilli Leaf Disease Detection")
-st.caption(
-    "Deep learning-based chilli leaf disease classification and detection "
-    "using YOLO models"
-)
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-
-
-# ==========================================
-# MODEL CONFIGURATION
-# ==========================================
-
 MODEL_CONFIG = {
-    "YOLOv5": {
-        "directory": "models/yolov5",
-        "type": "classification",
-        "environment": "CHILLI_YOLOV5_MODEL",
-        "run_roots": [
-            "runs/train-cls",
-            "external/yolov5/runs/train-cls",
-        ],
-    },
-    "YOLOv7": {
-        "directory": "models/yolov7",
-        "type": "detection",
-        "environment": "CHILLI_YOLOV7_MODEL",
-        "run_roots": [
-            "runs/train",
-            "external/yolov7/runs/train",
-        ],
-    },
     "YOLOv8": {
         "directory": "models/yolov8",
-        "type": "classification",
-        "environment": "CHILLI_YOLOV8_MODEL",
         "run_roots": ["runs/classify"],
         "fallback_files": ["models/best.pt"],
+        "environment": "CHILLI_YOLOV8_MODEL",
     }
 }
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+app = FastAPI(title="Chilli Leaf Disease Detection", docs_url=None, redoc_url=None)
+
+PAGE = r'''<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#182d25">
+  <title>Chilli Leaf | Disease screening</title>
+  <style>
+    :root{color-scheme:dark;--bg:#182d25;--panel:#223a30;--panel-2:#2b463a;--text:#f2f4e9;--muted:#b6c2b5;--line:#476154;--accent:#b8d58a;--danger:#f0b6a7}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:Arial,Helvetica,sans-serif;line-height:1.55}
+    main{max-width:1080px;margin:auto;padding:32px 22px 60px}.topline{display:flex;justify-content:space-between;align-items:center;gap:16px;border-bottom:1px solid var(--line);padding-bottom:18px;color:var(--muted);font-size:.9rem}
+    .brand{color:var(--text);font-weight:700;letter-spacing:.04em}.status{display:flex;align-items:center;gap:8px}.dot{width:8px;height:8px;border-radius:50%;background:var(--accent)}
+    .hero{padding:54px 0 38px;max-width:760px}.eyebrow{text-transform:uppercase;letter-spacing:.16em;font-size:.78rem;color:var(--accent);font-weight:700}.hero h1{font-size:clamp(2.5rem,7vw,5.2rem);line-height:1.02;letter-spacing:-.055em;margin:14px 0 18px;text-wrap:balance}.hero p{color:var(--muted);font-size:1.08rem;max-width:640px;margin:0}
+    .workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(290px,.78fr);gap:18px;align-items:start}.panel{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:24px}.panel h2{font-size:1.1rem;margin:0 0 8px}.hint{margin:0 0 20px;color:var(--muted);font-size:.94rem}
+    label{display:block;font-weight:650;margin-bottom:8px}.select,input[type=file]{font:inherit;color:var(--text)}select{width:100%;background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:18px}
+    .drop{display:flex;min-height:200px;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:var(--panel-2);border:1px dashed #82947f;border-radius:14px;padding:22px;cursor:pointer}.drop strong{font-size:1.02rem}.drop span{color:var(--muted);font-size:.9rem;margin-top:5px}.drop input{max-width:100%;margin-top:18px}
+    button{width:100%;border:0;border-radius:10px;background:var(--accent);color:#1a2c22;font:700 1rem Arial,Helvetica,sans-serif;padding:14px 18px;margin-top:18px;cursor:pointer}button:disabled{opacity:.55;cursor:wait}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--text);outline-offset:3px}
+    .result{min-height:260px}.empty{height:210px;border:1px dashed var(--line);border-radius:14px;display:grid;place-items:center;text-align:center;color:var(--muted);padding:22px}.preview{width:100%;max-height:280px;object-fit:contain;border-radius:12px;background:#101e18;margin:14px 0}.message{padding:12px 14px;border-radius:10px;background:var(--panel-2);color:var(--muted);margin-top:12px}.message.error{color:var(--danger)}.prediction{font-size:1.55rem;font-weight:750;margin:10px 0 2px}.confidence{color:var(--accent);font-variant-numeric:tabular-nums}.list{list-style:none;padding:0;margin:18px 0 0}.list li{display:flex;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding:10px 0;color:var(--muted)}.footer{border-top:1px solid var(--line);margin-top:28px;padding-top:18px;color:var(--muted);font-size:.86rem}
+    @media(max-width:720px){main{padding:22px 16px 42px}.hero{padding:38px 0 28px}.workspace{grid-template-columns:1fr}.panel{padding:20px}.topline{font-size:.82rem}}
+  </style>
+</head>
+<body>
+<main>
+  <div class="topline"><span class="brand">CHILLI LEAF / FIELD LAB</span><span class="status"><i class="dot" aria-hidden="true"></i> Screening interface</span></div>
+  <header class="hero"><div class="eyebrow">Image-based plant health screening</div><h1>Read the leaf.<br>Support the next step.</h1><p>Upload a chilli leaf image for an AI-assisted classification. Results are a screening aid, not a substitute for agricultural diagnosis.</p></header>
+  <div class="workspace">
+    <section class="panel" aria-labelledby="upload-title"><h2 id="upload-title">New screening</h2><p class="hint">Choose a clear, well-lit image with the leaf in focus.</p>
+      <form id="form"><label for="model">Model</label><select id="model" name="model"><option value="YOLOv8">YOLOv8 classification</option></select>
+        <label class="drop" for="image"><strong id="file-name">Select a leaf image</strong><span>JPG, PNG or WebP · up to 8 MB</span><input id="image" name="image" type="file" accept="image/jpeg,image/png,image/webp" required></label>
+        <button id="submit" type="submit">Analyze image</button>
+      </form>
+    </section>
+    <section class="panel result" aria-live="polite" aria-atomic="true" aria-labelledby="result-title"><h2 id="result-title">Screening result</h2><div id="output" class="empty">Your result will appear here after analysis.</div></section>
+  </div>
+  <footer class="footer">AI screening only. Confirm uncertain cases with an agricultural expert.</footer>
+</main>
+<script>
+const form=document.querySelector('#form'),input=document.querySelector('#image'),output=document.querySelector('#output'),button=document.querySelector('#submit');
+input.addEventListener('change',()=>{document.querySelector('#file-name').textContent=input.files[0]?.name||'Select a leaf image'});
+form.addEventListener('submit',async event=>{event.preventDefault();if(!input.files.length)return;button.disabled=true;button.textContent='Analyzing…';output.className='message';output.textContent='Running image analysis on CPU…';const data=new FormData(form);try{const response=await fetch('/api/predict',{method:'POST',body:data});const result=await response.json();if(!response.ok)throw new Error(result.detail||'Analysis failed.');const title=document.createElement('div');title.className='eyebrow';title.textContent='Most likely class';const prediction=document.createElement('div');prediction.className='prediction';prediction.textContent=result.prediction.replaceAll('_',' ');const confidence=document.createElement('div');confidence.className='confidence';confidence.textContent=`${(result.confidence*100).toFixed(2)}% confidence`;const image=document.createElement('img');image.className='preview';image.alt='Uploaded chilli leaf';image.src=result.image;const list=document.createElement('ul');list.className='list';for(const item of result.top_predictions){const row=document.createElement('li'),name=document.createElement('span'),score=document.createElement('strong');name.textContent=item.class_name.replaceAll('_',' ');score.textContent=`${(item.confidence*100).toFixed(1)}%`;row.append(name,score);list.append(row)}output.className='';output.replaceChildren(title,image,prediction,confidence,list)}catch(error){output.className='message error';output.textContent=error.message}finally{button.disabled=false;button.textContent='Analyze image'}});
+</script>
+</body>
+</html>'''
 
 
-# ==========================================
-# MODEL SELECTION
-# ==========================================
-
-st.subheader("Select Deep Learning Model")
-
-selected_model = st.selectbox(
-    "Choose a model",
-    options=["YOLOv5", "YOLOv7", "YOLOv8"],
-    index=2
-)
-
-config = MODEL_CONFIG[selected_model]
-
-st.info(f"Selected Model: {selected_model}")
-
-
-# ==========================================
-# MODEL PATH RESOLUTION
-# ==========================================
-
-def resolve_model_path(model_name):
+def get_checkpoint(model_name: str) -> Path | None:
     config = MODEL_CONFIG[model_name]
-    configured = os.getenv(config["environment"])
-    if model_name == "YOLOv8":
-        configured = configured or os.getenv("CHILLI_MODEL")
-
+    configured = os.getenv(config["environment"]) or os.getenv("CHILLI_MODEL")
     return resolve_checkpoint(
         PROJECT_ROOT,
         config["directory"],
         config["run_roots"],
-        fallback_files=config.get("fallback_files", ()),
+        fallback_files=config["fallback_files"],
         configured_path=configured,
     )
 
 
-# ==========================================
-# LOAD MODEL
-# ==========================================
+@lru_cache(maxsize=2)
+def load_model(checkpoint: str):
+    from ultralytics import YOLO
 
-@st.cache_resource
-def load_model(model_name, path):
-
-    if model_name == "YOLOv5":
-        repo = PROJECT_ROOT / "external" / "yolov5"
-        if not (repo / "models" / "common.py").is_file():
-            raise FileNotFoundError(
-                f"YOLOv5 repository not found at {repo}. "
-                "Follow the setup instructions in README.md."
-            )
-
-        repo_path = str(repo)
-        if repo_path not in sys.path:
-            sys.path.insert(0, repo_path)
-
-        from models.common import DetectMultiBackend
-        from utils.augmentations import classify_transforms
-
-        model = DetectMultiBackend(path, device=torch.device("cpu"))
-        model.eval()
-        return model, classify_transforms(224)
-
-    return YOLO(path)
+    return YOLO(checkpoint)
 
 
-def predict_yolov5(model, transform, image):
+@app.get("/", response_class=HTMLResponse)
+def home() -> HTMLResponse:
+    return HTMLResponse(PAGE)
 
-    image_tensor = transform(np.asarray(image)).unsqueeze(0).to(model.device)
 
-    with torch.inference_mode():
-        logits = model(image_tensor)
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
 
-    if isinstance(logits, (tuple, list)):
-        logits = logits[0]
 
-    probabilities = torch.softmax(logits, dim=1)[0].cpu()
-    indices = torch.argsort(probabilities, descending=True)[:5].tolist()
-    return [
-        (model.names[index], float(probabilities[index]))
+@app.get("/api/models")
+def models() -> dict[str, list[dict[str, str | bool]]]:
+    available = []
+    for name in MODEL_CONFIG:
+        try:
+            checkpoint = get_checkpoint(name)
+        except FileNotFoundError:
+            checkpoint = None
+        available.append({"name": name, "available": checkpoint is not None})
+    return {"models": available}
+
+
+@app.post("/api/predict")
+def predict(model: str = Form("YOLOv8"), image: UploadFile = File(...)) -> dict:
+    if model not in MODEL_CONFIG:
+        raise HTTPException(status_code=400, detail="Unsupported model selection.")
+    if image.content_type not in {"image/jpeg", "image/png", "image/webp"}:
+        raise HTTPException(status_code=415, detail="Upload a JPG, PNG, or WebP image.")
+
+    raw = image.file.read(MAX_IMAGE_BYTES + 1)
+    if len(raw) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Image must be 8 MB or smaller.")
+    try:
+        source = Image.open(io.BytesIO(raw)).convert("RGB")
+    except (UnidentifiedImageError, OSError):
+        raise HTTPException(status_code=400, detail="The uploaded file is not a valid image.") from None
+
+    try:
+        checkpoint = get_checkpoint(model)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from None
+    if checkpoint is None:
+        raise HTTPException(
+            status_code=503,
+            detail="No trained YOLOv8 checkpoint is configured. Add models/yolov8/best.pt or set CHILLI_YOLOV8_MODEL.",
+        )
+
+    try:
+        result = load_model(str(checkpoint)).predict(source, device="cpu", verbose=False)[0]
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Model inference failed: {exc}") from None
+
+    if result.probs is None:
+        raise HTTPException(status_code=422, detail="The configured checkpoint is not a classification model.")
+    scores = result.probs.data.cpu().tolist()
+    indices = sorted(range(len(scores)), key=scores.__getitem__, reverse=True)[:5]
+    predictions = [
+        {"class_name": result.names[index], "confidence": float(scores[index])}
         for index in indices
     ]
-
-
-def resolve_yolov7_data_yaml(weights):
-    configured = os.getenv("CHILLI_YOLOV7_DATA")
-    if configured:
-        data_yaml = Path(configured)
-        if not data_yaml.is_absolute():
-            data_yaml = PROJECT_ROOT / data_yaml
-        if not data_yaml.is_file():
-            raise FileNotFoundError(
-                f"YOLOv7 dataset YAML not found: {data_yaml}"
-            )
-        return data_yaml.resolve()
-
-    weights = Path(weights)
-    if weights.parent.name.lower() == "weights":
-        candidates = [weights.parent.parent / "data.yaml"]
-    else:
-        candidates = [weights.parent / "data.yaml"]
-
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate.resolve()
-
-    raise FileNotFoundError(
-        "YOLOv7 class names require the training dataset YAML. Place data.yaml "
-        "next to the checkpoint's run directory or set CHILLI_YOLOV7_DATA. "
-        "The old generated proxy dataset is intentionally not used."
-    )
-
-
-def yolov7_python():
-    configured = os.getenv("CHILLI_YOLOV7_PYTHON")
-    if configured:
-        interpreter = Path(configured)
-        if not interpreter.is_file():
-            raise FileNotFoundError(
-                f"YOLOv7 Python interpreter not found: {interpreter}"
-            )
-        return str(interpreter.resolve())
-
-    if sys.version_info >= (3, 12) or np.lib.NumpyVersion(np.__version__) >= "1.24.0":
-        raise RuntimeError(
-            "The official YOLOv7 code requires its compatible Python 3.10 "
-            "environment (NumPy <1.24). Create .venv-yolov7 and set "
-            "CHILLI_YOLOV7_PYTHON as shown in README.md."
-        )
-    return sys.executable
-
-
-def predict_yolov7(weights, image):
-
-    repo = PROJECT_ROOT / "external" / "yolov7"
-    detector = repo / "detect.py"
-    if not detector.is_file():
-        raise FileNotFoundError(
-            f"YOLOv7 repository not found at {repo}. "
-            "Follow the setup instructions in README.md."
-        )
-
-    data_yaml = resolve_yolov7_data_yaml(weights)
-    class_names = validate_detection_dataset(data_yaml)
-    interpreter = yolov7_python()
-
-    with tempfile.TemporaryDirectory(prefix="chilli_yolov7_") as temp_dir:
-        temp_path = Path(temp_dir)
-        image_path = temp_path / "upload.jpg"
-        output_dir = temp_path / "results"
-        image.save(image_path, format="JPEG")
-
-        command = [
-            interpreter,
-            str(detector),
-            "--weights", str(weights),
-            "--source", str(image_path),
-            "--img-size", "640",
-            "--device", "cpu",
-            "--save-txt",
-            "--save-conf",
-            "--no-trace",
-            "--project", str(output_dir),
-            "--name", "predict",
-            "--exist-ok",
-        ]
-        result = subprocess.run(
-            command,
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            timeout=600,
-        )
-        if result.returncode:
-            details = result.stderr.strip() or result.stdout.strip()
-            raise RuntimeError(
-                f"YOLOv7 inference failed with exit code "
-                f"{result.returncode}: {details}"
-            )
-
-        prediction_dir = output_dir / "predict"
-        labels_path = prediction_dir / "labels" / "upload.txt"
-        annotated_path = prediction_dir / "upload.jpg"
-        if not annotated_path.is_file():
-            raise RuntimeError(
-                f"YOLOv7 did not save its annotated image. "
-                f"Runner output: {result.stdout.strip()}"
-            )
-        annotated_image = Image.open(annotated_path).convert("RGB")
-        if not labels_path.is_file():
-            return annotated_image, []
-
-        detections = []
-        for line_number, line in enumerate(
-            labels_path.read_text(encoding="utf-8").splitlines(), start=1
-        ):
-            values = line.split()
-            if len(values) != 6:
-                raise ValueError(
-                    f"Malformed YOLOv7 detection output at "
-                    f"{labels_path}:{line_number}"
-                )
-            class_id = int(values[0])
-            if class_id < 0 or class_id >= len(class_names):
-                raise ValueError(
-                    f"YOLOv7 class id {class_id} is missing from {data_yaml}"
-                )
-            x_center, y_center, width, height, confidence = map(float, values[1:])
-            detections.append({
-                "Class": class_names[class_id].replace("_", " "),
-                "Confidence": confidence,
-                "Box (normalized xywh)": (
-                    f"{x_center:.3f}, {y_center:.3f}, "
-                    f"{width:.3f}, {height:.3f}"
-                ),
-            })
-
-        return annotated_image, detections
-
-
-try:
-    WEIGHTS = resolve_model_path(selected_model)
-except FileNotFoundError as exc:
-    st.error(str(exc))
-    st.stop()
-
-
-if WEIGHTS is None:
-
-    st.warning(
-        f"No {selected_model} checkpoint is available yet."
-    )
-
-    st.code(
-        f"Expected location: {config['directory']}\\best.pt "
-        f"(or {config['directory']}\\last.pt)"
-    )
-    if selected_model == "YOLOv7":
-        st.caption(
-            "The app also searches external/yolov7/runs/train/**/weights/"
-            "best.pt and falls back to last.pt."
-        )
-
-    if selected_model == "YOLOv8":
-
-        st.info("Train YOLOv8 classification first.")
-
-        st.code(
-            "python scripts/train_yolov8.py "
-            "--data dataset --epochs 30 --imgsz 224 --batch 4"
-        )
-
-    elif selected_model == "YOLOv5":
-
-        st.info(
-            "Train a YOLOv5 classification model first, or set "
-            "CHILLI_YOLOV5_MODEL to an existing checkpoint."
-        )
-
-    else:
-
-        st.info(
-            "Official YOLOv7 is an object detector and requires genuine "
-            "bounding-box annotations. The available folder dataset only "
-            "has image-level disease labels. The existing generated proxy "
-            "labels will not be used. Annotate real target boxes and keep "
-            "the matching data.yaml beside the trained checkpoint."
-        )
-        st.code(
-            "python scripts/train_yolov7.py "
-            "--repo external/yolov7 "
-            "--data path\\to\\annotated_dataset\\data.yaml "
-            "--epochs 30 --img 416 --batch 1 --device cpu"
-        )
-
-    st.stop()
-
-if WEIGHTS.name == "last.pt":
-    st.warning(
-        "Using last.pt because no best.pt checkpoint was found. "
-        "This may be an incomplete training run."
-    )
-
-
-# ==========================================
-# LOAD MODEL
-# ==========================================
-
-try:
-
-    if selected_model == "YOLOv7":
-        model = None
-    else:
-        model = load_model(selected_model, str(WEIGHTS))
-
-except Exception as exc:
-
-    st.error(
-        f"Unable to load {selected_model} checkpoint."
-    )
-
-    st.caption(str(exc))
-
-    st.stop()
-
-
-# ==========================================
-# IMAGE UPLOAD
-# ==========================================
-
-st.subheader("Upload Chilli Leaf Image")
-
-file = st.file_uploader(
-    "Choose chilli leaf image",
-    type=["jpg", "jpeg", "png", "webp"]
-)
-
-
-# ==========================================
-# DISEASE PREDICTION
-# ==========================================
-
-if file:
-
-    image = Image.open(file).convert("RGB")
-
-    st.image(
-        image,
-        caption="Uploaded Chilli Leaf",
-        alt="Uploaded chilli leaf",
-        width="stretch"
-    )
-
-    if st.button(
-        "Predict Disease",
-        type="primary",
-        width="stretch"
-    ):
-
-        with st.spinner(
-            f"Analysing image using {selected_model} on CPU..."
-        ):
-
-            try:
-
-                if selected_model == "YOLOv5":
-                    predictions = predict_yolov5(model[0], model[1], image)
-                elif selected_model == "YOLOv7":
-                    annotated_image, detections = predict_yolov7(
-                        WEIGHTS,
-                        image,
-                    )
-                    class_scores = {}
-                    for detection in detections:
-                        class_name = detection["Class"]
-                        class_scores[class_name] = max(
-                            class_scores.get(class_name, 0.0),
-                            detection["Confidence"],
-                        )
-                    predictions = sorted(
-                        class_scores.items(),
-                        key=lambda item: item[1],
-                        reverse=True,
-                    )[:5]
-                else:
-                    result = model.predict(
-                        image,
-                        device="cpu",
-                        verbose=False
-                    )[0]
-
-                    if result.probs is None:
-                        st.error(
-                            "This checkpoint is not a classification model."
-                        )
-                        st.stop()
-
-                    probs = result.probs
-                    predictions = [
-                        (
-                            result.names[int(index)],
-                            float(probs.data[int(index)]),
-                        )
-                        for index in probs.top5
-                    ]
-
-            except Exception as exc:
-
-                st.error(f"Prediction failed: {exc}")
-                st.stop()
-
-        if selected_model == "YOLOv7":
-            st.subheader("YOLOv7 detections")
-            st.image(
-                annotated_image,
-                caption="Image with YOLOv7 bounding boxes",
-                alt="YOLOv7 detections drawn on the uploaded chilli leaf",
-                width="stretch",
-            )
-            if detections:
-                st.metric("Detected objects", len(detections))
-                st.dataframe(
-                    detections,
-                    hide_index=True,
-                    width="stretch",
-                )
-
-        if not predictions:
-
-            st.warning(
-                "No disease objects were detected. A detection model cannot "
-                "classify the full image when it finds no annotated objects."
-            )
-
-        else:
-
-            label, confidence = predictions[0]
-
-            st.success(
-                "Disease detection completed."
-                if selected_model == "YOLOv7"
-                else "Disease prediction completed."
-            )
-
-            st.subheader(
-                f"Prediction: {label.replace('_', ' ')}"
-            )
-
-            st.metric(
-                "Detection confidence" if selected_model == "YOLOv7"
-                else "Model Confidence",
-                f"{confidence * 100:.2f}%"
-            )
-
-            if selected_model != "YOLOv7":
-                st.subheader("Top 5 Predictions")
-                st.table([
-                    {
-                        "Class": class_name.replace("_", " "),
-                        "Confidence": f"{class_confidence * 100:.2f}%"
-                    }
-                    for class_name, class_confidence in predictions
-                ])
-
-            st.caption(
-                "AI screening result only. "
-                "Confirm uncertain cases with an agricultural expert."
-            )
-
-
-# ==========================================
-# FOOTER
-# ==========================================
-
-st.divider()
-
-st.caption(
-    "Chilli Leaf Disease Detection | "
-    "MCA Deep Learning Project | Python + YOLO"
-)
+    import base64
+
+    return {
+        "prediction": predictions[0]["class_name"],
+        "confidence": predictions[0]["confidence"],
+        "top_predictions": predictions,
+        "image": "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii"),
+    }
